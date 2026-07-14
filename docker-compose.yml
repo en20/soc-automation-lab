@@ -1,0 +1,335 @@
+# SOC Automation Lab — unified Compose (resource-capped for ~16 GB hosts)
+# Profiles:
+#   default  -> wazuh + shuffle + thehive stack
+#   ai       -> + ollama (small model)
+#
+# Start core:  docker compose up -d
+# Start + AI:  docker compose --profile ai up -d
+
+name: soc-lab
+
+networks:
+  soc-net:
+    driver: bridge
+
+services:
+  # ---------------------------------------------------------------------------
+  # Wazuh 4.10.4 single-node
+  # ---------------------------------------------------------------------------
+  wazuh.manager:
+    image: wazuh/wazuh-manager:4.10.4
+    hostname: wazuh.manager
+    restart: unless-stopped
+    networks: [soc-net]
+    depends_on:
+      wazuh.indexer:
+        condition: service_started
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 655360
+        hard: 655360
+    ports:
+      - "${WAZUH_AGENT_PORT:-1514}:1514"
+      - "${WAZUH_ENROLL_PORT:-1515}:1515"
+      - "${WAZUH_API_PORT:-55000}:55000"
+    environment:
+      - INDEXER_URL=https://wazuh.indexer:9200
+      - INDEXER_USERNAME=admin
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      - FILEBEAT_SSL_VERIFICATION_MODE=full
+      - SSL_CERTIFICATE_AUTHORITIES=/etc/ssl/root-ca.pem
+      - SSL_CERTIFICATE=/etc/ssl/filebeat.pem
+      - SSL_KEY=/etc/ssl/filebeat.key
+      - API_USERNAME=wazuh-wui
+      - API_PASSWORD=${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    volumes:
+      - wazuh_api_configuration:/var/ossec/api/configuration
+      - wazuh_etc:/var/ossec/etc
+      - wazuh_logs:/var/ossec/logs
+      - wazuh_queue:/var/ossec/queue
+      - wazuh_var_multigroups:/var/ossec/var/multigroups
+      - wazuh_integrations:/var/ossec/integrations
+      - wazuh_active_response:/var/ossec/active-response/bin
+      - wazuh_agentless:/var/ossec/agentless
+      - wazuh_wodles:/var/ossec/wodles
+      - filebeat_etc:/etc/filebeat
+      - filebeat_var:/var/lib/filebeat
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/root-ca-manager.pem:/etc/ssl/root-ca.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.manager.pem:/etc/ssl/filebeat.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.manager-key.pem:/etc/ssl/filebeat.key:ro
+      - ./configs/wazuh-docker/wazuh_cluster/wazuh_manager.conf:/wazuh-config-mount/etc/ossec.conf:ro
+      - ./configs/wazuh/rules/local_rules.xml:/var/ossec/etc/rules/local_rules.xml:ro
+    mem_limit: 1536m
+    cpus: 1.5
+
+  wazuh.indexer:
+    image: wazuh/wazuh-indexer:4.10.4
+    hostname: wazuh.indexer
+    restart: unless-stopped
+    networks: [soc-net]
+    environment:
+      - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - wazuh-indexer-data:/var/lib/wazuh-indexer
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-indexer/certs/root-ca.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.indexer-key.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.key:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.indexer.pem:/usr/share/wazuh-indexer/certs/wazuh.indexer.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/admin.pem:/usr/share/wazuh-indexer/certs/admin.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/admin-key.pem:/usr/share/wazuh-indexer/certs/admin-key.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer/wazuh.indexer.yml:/usr/share/wazuh-indexer/opensearch.yml:ro
+      - ./configs/wazuh-docker/wazuh_indexer/internal_users.yml:/usr/share/wazuh-indexer/opensearch-security/internal_users.yml:ro
+    mem_limit: 1280m
+    cpus: 1.0
+    # host port omitted — avoids clash with Shuffle/TheHive ES; use docker network
+
+  wazuh.dashboard:
+    image: wazuh/wazuh-dashboard:4.10.4
+    hostname: wazuh.dashboard
+    restart: unless-stopped
+    networks: [soc-net]
+    ports:
+      - "${WAZUH_DASHBOARD_PORT:-443}:5601"
+    environment:
+      - INDEXER_USERNAME=admin
+      - INDEXER_PASSWORD=${WAZUH_INDEXER_PASSWORD:-SecretPassword}
+      - WAZUH_API_URL=https://wazuh.manager
+      - DASHBOARD_USERNAME=kibanaserver
+      - DASHBOARD_PASSWORD=kibanaserver
+      - API_USERNAME=wazuh-wui
+      - API_PASSWORD=${WAZUH_API_PASSWORD:-MyS3cr37P450r.*-}
+    volumes:
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.dashboard.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/wazuh.dashboard-key.pem:/usr/share/wazuh-dashboard/certs/wazuh-dashboard-key.pem:ro
+      - ./configs/wazuh-docker/wazuh_indexer_ssl_certs/root-ca.pem:/usr/share/wazuh-dashboard/certs/root-ca.pem:ro
+      - ./configs/wazuh-docker/wazuh_dashboard/opensearch_dashboards.yml:/usr/share/wazuh-dashboard/config/opensearch_dashboards.yml:ro
+      - ./configs/wazuh-docker/wazuh_dashboard/wazuh.yml:/usr/share/wazuh-dashboard/data/wazuh/config/wazuh.yml:ro
+      - wazuh-dashboard-config:/usr/share/wazuh-dashboard/data/wazuh/config
+      - wazuh-dashboard-custom:/usr/share/wazuh-dashboard/plugins/wazuh/public/assets/custom
+    depends_on:
+      - wazuh.indexer
+      - wazuh.manager
+    mem_limit: 768m
+    cpus: 0.75
+
+  # ---------------------------------------------------------------------------
+  # Shuffle SOAR (memory-tuned OpenSearch)
+  # ---------------------------------------------------------------------------
+  shuffle-frontend:
+    image: ghcr.io/shuffle/shuffle-frontend:latest
+    container_name: shuffle-frontend
+    hostname: shuffle-frontend
+    restart: unless-stopped
+    networks: [soc-net]
+    ports:
+      - "${SHUFFLE_FRONTEND_PORT:-3001}:80"
+    environment:
+      - BACKEND_HOSTNAME=shuffle-backend
+    depends_on:
+      - shuffle-backend
+    mem_limit: 256m
+    cpus: 0.5
+
+  shuffle-backend:
+    image: ghcr.io/shuffle/shuffle-backend:latest
+    container_name: shuffle-backend
+    hostname: shuffle-backend
+    restart: unless-stopped
+    networks: [soc-net]
+    ports:
+      - "${SHUFFLE_BACKEND_PORT:-5001}:5001"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./data/shuffle/apps:/shuffle-apps
+      - ./data/shuffle/files:/shuffle-files
+    environment:
+      - SHUFFLE_APP_HOTLOAD_FOLDER=/shuffle-apps
+      - SHUFFLE_FILE_LOCATION=/shuffle-files
+      - DATABASE_HOSTNAME=shuffle-opensearch
+      - DATABASE_PORT=9200
+      - SHUFFLE_OPENSEARCH_URL=http://shuffle-opensearch:9200
+      - SHUFFLE_OPENSEARCH_USERNAME=admin
+      - SHUFFLE_OPENSEARCH_PASSWORD=${SHUFFLE_OPENSEARCH_PASSWORD:-ShuffleOpenSearch123!}
+      - SHUFFLE_OPENSEARCH_SKIPSSL_VERIFY=true
+      - SHUFFLE_ELASTIC=true
+      - ORGANIZATION_NAME=SOCLab
+      - SHUFFLE_DEFAULT_USERNAME=${SHUFFLE_ADMIN_USER:-admin}
+      - SHUFFLE_DEFAULT_PASSWORD=${SHUFFLE_ADMIN_PASSWORD:-shuffleadmin}
+      - SHUFFLE_ORGS_FROM_USERS=true
+      - BASE_URL=http://shuffle-backend:5001
+      - SSO_LOGIN_URL=
+      - RERUN_SCHEDULE=
+    depends_on:
+      - shuffle-opensearch
+    mem_limit: 768m
+    cpus: 0.75
+
+  shuffle-orborus:
+    image: ghcr.io/shuffle/shuffle-orborus:latest
+    container_name: shuffle-orborus
+    hostname: shuffle-orborus
+    restart: unless-stopped
+    networks: [soc-net]
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - SHUFFLE_APP_SDK_TIMEOUT=300
+      - ENVIRONMENT_NAME=Shuffle
+      - ORG_ID=Shuffle
+      - BASE_URL=http://shuffle-backend:5001
+      - DOCKER_API_VERSION=1.44
+      - SHUFFLE_STATS_DISABLED=true
+      - SHUFFLE_LOGS_DISABLED=true
+      - SHUFFLE_SWARM_CONFIG=run
+      - CLEANUP=false
+      - SHUFFLE_WORKER_IMAGE=ghcr.io/shuffle/shuffle-worker:latest
+    depends_on:
+      - shuffle-backend
+    mem_limit: 256m
+    cpus: 0.5
+    security_opt:
+      - seccomp:unconfined
+
+  shuffle-opensearch:
+    image: opensearchproject/opensearch:2.11.1
+    container_name: shuffle-opensearch
+    hostname: shuffle-opensearch
+    restart: unless-stopped
+    networks: [soc-net]
+    environment:
+      - OPENSEARCH_JAVA_OPTS=-Xms512m -Xmx512m
+      - bootstrap.memory_lock=true
+      - DISABLE_INSTALL_DEMO_CONFIG=true
+      - DISABLE_SECURITY_PLUGIN=true
+      - discovery.type=single-node
+      - cluster.name=shuffle-cluster
+      - node.name=shuffle-opensearch
+      - node.store.allow_mmap=false
+      - plugins.security.disabled=true
+      - OPENSEARCH_INITIAL_ADMIN_PASSWORD=${SHUFFLE_OPENSEARCH_PASSWORD:-ShuffleOpenSearch123!}
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - ./data/shuffle/opensearch:/usr/share/opensearch/data
+    mem_limit: 1280m
+    cpus: 1.0
+
+  # ---------------------------------------------------------------------------
+  # TheHive 5 + Cassandra + Elasticsearch (low heap)
+  # ---------------------------------------------------------------------------
+  cassandra:
+    image: cassandra:4.1
+    hostname: cassandra
+    restart: unless-stopped
+    networks: [soc-net]
+    environment:
+      - MAX_HEAP_SIZE=512M
+      - HEAP_NEWSIZE=128M
+      - CASSANDRA_CLUSTER_NAME=thp
+      - CASSANDRA_DC=datacenter1
+      - CASSANDRA_ENDPOINT_SNITCH=GossipingPropertyFileSnitch
+    volumes:
+      - ./data/thehive/cassandra:/var/lib/cassandra
+    healthcheck:
+      test: ["CMD-SHELL", "cqlsh -e 'DESCRIBE KEYSPACES' || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 20
+      start_period: 90s
+    mem_limit: 1280m
+    cpus: 1.0
+
+  thehive-elasticsearch:
+    image: elasticsearch:7.17.21
+    hostname: thehive-elasticsearch
+    restart: unless-stopped
+    networks: [soc-net]
+    environment:
+      - discovery.type=single-node
+      - cluster.name=thehive
+      - node.name=thehive-node
+      - ES_JAVA_OPTS=-Xms512m -Xmx512m
+      - xpack.security.enabled=false
+      - xpack.security.http.ssl.enabled=false
+      - thread_pool.search.queue_size=100000
+    volumes:
+      - ./data/thehive/elasticsearch:/usr/share/elasticsearch/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:9200/_cluster/health || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 20
+      start_period: 60s
+    mem_limit: 1024m
+    cpus: 0.75
+
+  thehive:
+    image: strangebee/thehive:5.2
+    hostname: thehive
+    restart: unless-stopped
+    networks: [soc-net]
+    ports:
+      - "${THEHIVE_PORT:-9000}:9000"
+    depends_on:
+      cassandra:
+        condition: service_healthy
+      thehive-elasticsearch:
+        condition: service_healthy
+    environment:
+      - JVM_OPTS=-Xms768m -Xmx768m
+    command:
+      - --no-config
+      - --config-file
+      - /etc/thehive/application.conf
+    volumes:
+      - ./configs/thehive/application.conf:/etc/thehive/application.conf:ro
+      - ./data/thehive/files:/opt/thp/thehive/files
+    mem_limit: 1280m
+    cpus: 1.0
+
+  # ---------------------------------------------------------------------------
+  # Optional AI triage (profile: ai)
+  # ---------------------------------------------------------------------------
+  ollama:
+    profiles: ["ai"]
+    image: ollama/ollama:latest
+    hostname: ollama
+    restart: unless-stopped
+    networks: [soc-net]
+    ports:
+      - "${OLLAMA_PORT:-11434}:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+    mem_limit: 2048m
+    cpus: 1.5
+
+volumes:
+  wazuh_api_configuration:
+  wazuh_etc:
+  wazuh_logs:
+  wazuh_queue:
+  wazuh_var_multigroups:
+  wazuh_integrations:
+  wazuh_active_response:
+  wazuh_agentless:
+  wazuh_wodles:
+  filebeat_etc:
+  filebeat_var:
+  wazuh-indexer-data:
+  wazuh-dashboard-config:
+  wazuh-dashboard-custom:
+  ollama_data:

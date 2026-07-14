@@ -1,0 +1,28 @@
+<!--
+  SOC Automation Lab — custom detection rules
+  100002: Mimikatz via PE originalFileName (home / isolated only)
+  100003: Safe lab trigger (work PC) — Image path ends with soc-lab-trigger.exe
+-->
+<group name="sysmon,soc_lab,">
+
+  <rule id="100002" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.originalFileName" type="pcre2">(?i)mimikatz\.exe</field>
+    <description>Mimikatz Usage Detected</description>
+    <mitre>
+      <id>T1003</id>
+    </mitre>
+    <group>credential_access,mimikatz,</group>
+  </rule>
+
+  <rule id="100003" level="10">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.image" type="pcre2">(?i)soc-lab-trigger\.exe$</field>
+    <description>SOC Lab Safe Trigger Detected</description>
+    <mitre>
+      <id>T1059</id>
+    </mitre>
+    <group>soc_lab_safe,</group>
+  </rule>
+
+</group>

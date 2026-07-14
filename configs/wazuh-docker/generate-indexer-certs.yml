@@ -1,0 +1,9 @@
+# Wazuh App Copyright (C) 2017, Wazuh Inc. (License GPLv2)
+# Paths adapted for soc-automation-lab (configs/wazuh-docker/)
+services:
+  generator:
+    image: wazuh/wazuh-certs-generator:0.0.2
+    hostname: wazuh-certs-generator
+    volumes:
+      - ./wazuh_indexer_ssl_certs/:/certificates/
+      - ./certs.yml:/config/certs.yml

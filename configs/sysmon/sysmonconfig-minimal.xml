@@ -1,0 +1,24 @@
+<!--
+  Minimal Sysmon config for SOC lab (fallback if SwiftOnSecurity download fails).
+  Prefer configs/sysmon/sysmonconfig.xml overwritten by 01-install-sysmon.ps1 with SwiftOnSecurity.
+-->
+<Sysmon schemaversion="4.90">
+  <EventFiltering>
+    <!-- Process create -->
+    <RuleGroup name="ProcessCreate" groupRelation="or">
+      <ProcessCreate onmatch="include">
+        <Image condition="end with">soc-lab-trigger.exe</Image>
+        <Image condition="end with">mimikatz.exe</Image>
+        <Image condition="end with">mimisafe.exe</Image>
+        <OriginalFileName condition="is">mimikatz.exe</OriginalFileName>
+        <OriginalFileName condition="is">soc-lab-trigger.exe</OriginalFileName>
+      </ProcessCreate>
+    </RuleGroup>
+    <!-- Hash all included process creates -->
+    <RuleGroup name="ProcessCreateDefault" groupRelation="or">
+      <ProcessCreate onmatch="exclude">
+        <Image condition="is">C:\Windows\System32\svchost.exe</Image>
+      </ProcessCreate>
+    </RuleGroup>
+  </EventFiltering>
+</Sysmon>
